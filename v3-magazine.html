@@ -558,7 +558,7 @@ const style = document.createElement('style');
 style.textContent = '@keyframes fadeUp { from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:translateY(0)} }';
 document.head.appendChild(style);
 
-/* ===== SLASH LOADING INTRO — 一刀开昼（2026-12-21 v3：亮刀 → 转腕 → 切入纸面 → 划开） ===== */
+/* ===== SLASH LOADING INTRO — 一刀开昼（2026-12-21 v4：亮刀 → 转腕 → 刺入纸面 → 割开 → 分帘见昼） ===== */
 (function() {
   const overlay = document.getElementById('slashOverlay');
   if (!overlay) return;
@@ -595,17 +595,23 @@ document.head.appendChild(style);
   const HB = LB * 120 / 1040;
   const TIP_LX = 500 * KB, TIP_LY = -16 * KB;           // tip relative to the blade centre
 
-  // 切入纸面的落点：屏幕内偏左、在切线上
+  // 落点：屏幕上偏左的一点，在切线上
   const HIT_X = Math.min(0.32 * vw, 480);
-  const sHit = (HIT_X - CX) / DX;
-  const Qx = CX + DX * sHit, Qy = CY + DY * sHit;       // 落点
   const HOVER_D = Math.max(110, 0.16 * Math.min(vw, vh));   // 刃尖悬停高度（沿法线）
-  const Hx = Qx - NX * HOVER_D, Hy = Qy - NY * HOVER_D;
-  const Px = Qx + NX * 12, Py = Qy + NY * 12;           // 刺入后刃尖略过线
+  const PHI_IN = -74 * RAD, PHI_HOLD = -46 * RAD, PHI_STAB = 60 * RAD, PHI_CUT = 52 * RAD;
   const START = [-0.24 * vw, CY + 0.62 * vh];           // 亮刀起点（画外左下）
 
-  // blade-vs-cut-line angle at each beat
-  const PHI_IN = -74 * RAD, PHI_HOLD = -46 * RAD, PHI_STAB = 60 * RAD, PHI_END = -32 * RAD;
+  const Qx0 = HIT_X, Qy0 = CY + DY * ((HIT_X - CX) / DX);   // 切线上的标称落点
+  const Hx = Qx0 - NX * HOVER_D, Hy = Qy0 - NY * HOVER_D;   // 悬停点（刃尖）
+  // 刺入方向 = 刀身轴（转腕完成后刀尖朝下）
+  const USX = Math.cos(PHI_STAB), USY = Math.sin(PHI_STAB);
+  const T_CROSS = HOVER_D / (USX * NX + USY * NY);      // 沿刀轴从 H 到纸面的距离
+  const EcX = Hx + USX * T_CROSS, EcY = Hy + USY * T_CROSS;  // 刺入点（在切线上）
+  const sHit = (EcX - CX) * DX + (EcY - CY) * DY;       // 刺入点的切线坐标
+  const DSUB = 0.22 * LB;                               // 刃尖没入纸面之下的深度（沿刀轴）
+
+  const GMAX = 22;                                      // 割开处纸缝的最大开度（px）
+  const LOPEN = 210;                                    // 纸缝从刀口往后张开到 GMAX 的过渡长度
 
   katana.style.width = LB + 'px';
   katana.style.height = HB + 'px';
@@ -619,21 +625,43 @@ document.head.appendChild(style);
     katana.style.transform = 'translate(' + (bcx - LB / 2).toFixed(1) + 'px,' + (bcy - HB / 2).toFixed(1) + 'px) rotate(' + (phi / RAD).toFixed(2) + 'deg)';
   }
 
-  (function clipHalves() {
-    const M = 3000;
-    function poly(sign) {
-      // 1.5 px overlap across the cut line so the two halves do not show an anti-aliased seam
-      const o = -sign * 1.5;
-      const A = P(-M), B = P(M);
-      const a = [A[0] + NX * o, A[1] + NY * o];
-      const b = [B[0] + NX * o, B[1] + NY * o];
-      const c = [b[0] + sign * NX * M, b[1] + sign * NY * M];
-      const d = [a[0] + sign * NX * M, a[1] + sign * NY * M];
-      return 'polygon(' + [a, b, c, d].map(p => p[0].toFixed(1) + 'px ' + p[1].toFixed(1) + 'px').join(', ') + ')';
+  // ---------- 夜帷的两半 + 挡在刀前面的那张“纸” ----------
+  // 割开之后，纸缝是一条沿切线张开的楔形：刀口处 0，往后逐渐张到 GMAX。
+  // boundaryPoint(sign, s, sBlade) 给出该半边的边界点；
+  //  `-1.5` 让两半在切线处重叠 1.5px，避免抗锯齿露出发丝缝。
+  function boundaryPoint(sign, s, sBlade) {
+    const x = CX + DX * s, y = CY + DY * s;
+    let g = 0;
+    if (sBlade !== null && s < sBlade) {
+      const raw = (sBlade - s) / LOPEN;
+      const u = raw < 0 ? 0 : raw > 1 ? 1 : raw;
+      g = GMAX * u * u * (3 - 2 * u);      // smoothstep
     }
-    halfA.style.clipPath = poly(-1);   // the half above the cut line
-    halfB.style.clipPath = poly(+1);   // the half below it
-  })();
+    const off = g - 1.5;
+    return [x + sign * NX * off, y + sign * NY * off];
+  }
+  const M_FAR = 3000;
+  function boundaryPoly(sign, sBlade) {
+    const pts = [P(-M_FAR)];
+    const n = 40;
+    for (let i = 0; i <= n; i++) pts.push(boundaryPoint(sign, sHit + (S - sHit) * i / n, sBlade));
+    pts.push(P(M_FAR));
+    pts.push([CX + DX * M_FAR + sign * NX * M_FAR, CY + DY * M_FAR + sign * NY * M_FAR]);
+    pts.push([CX - DX * M_FAR + sign * NX * M_FAR, CY - DY * M_FAR + sign * NY * M_FAR]);
+    return 'polygon(' + pts.map(p => p[0].toFixed(1) + 'px ' + p[1].toFixed(1) + 'px').join(', ') + ')';
+  }
+
+  // 静态两半（还没割开时）
+  halfA.style.clipPath = boundaryPoly(-1, null);
+  halfB.style.clipPath = boundaryPoly(+1, null);
+
+  // “纸面挡板”：向下半边的同款复制，盖在刀(z:3)之上(z:4)。
+  // 刃尖一过切线它就生效 —— 没入纸面的那段刀身被它挡住，这才是「插入」。
+  const guard = halfB.cloneNode(false);
+  guard.id = 'slashCurtainGuard';
+  guard.style.zIndex = '4';
+  guard.style.visibility = 'hidden';
+  overlay.appendChild(guard);
 
   const DPR = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(vw * DPR);
@@ -643,12 +671,13 @@ document.head.appendChild(style);
   // ---------- timeline (ms) ----------
   const T_SHOW = 460;                        // 亮刀：从画外左下掠入，刀身反光扫过
   const T_TURN = 340;                        // 转腕：刃尖悬停原地，刀身绕尖翻转到位
-  const T_STAB = 110;                        // 切入纸面：刃尖下刺
-  const T_SLICE = 540;                       // 划开：刃尖沿切线拖开
+  const T_STAB = 170;                        // 刺入纸面：刃尖沿刀轴下刺，没入纸面
+  const T_SLICE = 560;                       // 割开：刀身埋着沿切线拖过去，纸缝在后面张开
   const T1 = T_SHOW, T2 = T1 + T_TURN, T3 = T2 + T_STAB, T4 = T3 + T_SLICE;
   const T_SPLIT = 420;                       // 分帘
   const T_OPEN = 300;                        // 帘开 + 淡出
-  const T_END = T4 + T_SPLIT + T_OPEN;       // ≈ 2170 ms
+  const T_END = T4 + T_SPLIT + T_OPEN;       // ≈ 2250 ms
+  const T_PIERCE = T2 + T_STAB * Math.sqrt(T_CROSS / (T_CROSS + DSUB));   // 刃尖触到纸面的时刻
 
   const clamp01 = v => (v < 0 ? 0 : v > 1 ? 1 : v);
   const lerp = (a, b, p) => a + (b - a) * p;
@@ -688,7 +717,7 @@ document.head.appendChild(style);
     ctx.beginPath(); ctx.arc(x, y, R, 0, 6.2832); ctx.fill();
   }
 
-  // 落点涟漪：两圈由内向外散开的环
+  // 刺入点：两圈由内向外散开的环
   function drawRing(ms) {
     if (ms < 0) return;
     for (let i = 0; i < 2; i++) {
@@ -698,12 +727,12 @@ document.head.appendChild(style);
       const al = 0.55 * (1 - u) * (1 - u) * (i ? 0.6 : 1);
       ctx.strokeStyle = 'rgba(255,224,160,' + al.toFixed(3) + ')';
       ctx.lineWidth = 2.4 * (1 - u) + 0.6;
-      ctx.beginPath(); ctx.arc(Qx, Qy, r, 0, 6.2832); ctx.stroke();
+      ctx.beginPath(); ctx.arc(EcX, EcY, r, 0, 6.2832); ctx.stroke();
     }
   }
 
   let sparks = [];
-  function makeSparks() {                       // 划开：沿整条切口飞散
+  function makeSparks() {                       // 割完：沿整条切口飞散
     const out = [];
     for (let i = 0; i < 46; i++) {
       const p0 = P(sHit + (S - sHit) * Math.random());
@@ -721,13 +750,13 @@ document.head.appendChild(style);
     }
     return out;
   }
-  function makeBurst(n) {                       // 刺入：落点处的迸溅
+  function makeBurst(n) {                       // 刺入：刀口处的迸溅
     const out = [];
     for (let i = 0; i < n; i++) {
       const ang = Math.random() * 6.2832;
       const sp = 90 + 260 * Math.random();
       out.push({
-        x: Qx, y: Qy,
+        x: EcX, y: EcY,
         vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp,
         age: 0, life: 0.28 + 0.34 * Math.random(),
         size: 1 + 1.6 * Math.random(),
@@ -770,7 +799,6 @@ document.head.appendChild(style);
     g.addColorStop(1, 'rgba(255,180,70,0)');
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.arc(0, 0, 70, 0, 6.2832); ctx.fill();
-    // 4-point star: long axis along the cut
     const L1 = 30 + 150 * grow, L2 = 10 + 34 * grow;
     ctx.strokeStyle = 'rgba(255,252,240,' + (0.9 * a).toFixed(3) + ')';
     ctx.lineWidth = 2;
@@ -785,7 +813,7 @@ document.head.appendChild(style);
   let burstDone = false, endBurstDone = false;
   let sparkAcc = 0;
 
-  function emitSliceSparks(x, y, n) {            // 划开时沿刀尖持续迸出
+  function emitSliceSparks(x, y, n) {            // 割开时沿刀口持续迸出
     for (let i = 0; i < n; i++) {
       const side = Math.random() < 0.5 ? -1 : 1;
       const sp = 120 + 260 * Math.random();
@@ -812,7 +840,7 @@ document.head.appendChild(style);
     ctx.globalCompositeOperation = 'lighter';
 
     if (t < T4) {
-      // ============ 刀的三拍：亮刀 → 转腕 → 切入 ============
+      // ============ 四拍：亮刀 → 转腕 → 刺入纸面 → 割开 ============
       if (t < T1) {
         // 亮刀：从画外左下掠入，刀身反光扫过
         const p = clamp01(t / T_SHOW);
@@ -824,37 +852,48 @@ document.head.appendChild(style);
         if (glint) glint.setAttribute('transform', 'translate(' + (180 + 1000 * outCubic(p)).toFixed(0) + ' 0) skewX(-28)');
         drawTipFlare(tx, ty, 0.35 * e);
       } else if (t < T2) {
-        // 转腕：刃尖钉在悬停点，刀身绕尖翻转到位
+        // 转腕：刃尖钉在悬停点，刀身绕尖翻转，刃口对准纸面
         const p = clamp01((t - T1) / T_TURN);
         const e = inOutCubic(p);
         setBlade(Hx, Hy, lerp(PHI_HOLD, PHI_STAB, e));
         drawTipFlare(Hx, Hy, 0.35 + 0.25 * p);
       } else if (t < T3) {
-        // 切入纸面：刃尖沿法线下刺
+        // 刺入纸面：刃尖沿刀轴下刺；越过切线的那段刀身被纸面挡住（guard 生效）
         const p = clamp01((t - T2) / T_STAB);
         const e = p * p;
-        const tx = lerp(Hx, Px, e), ty = lerp(Hy, Py, e);
+        const dist = e * (T_CROSS + DSUB);
+        const tx = Hx + USX * dist, ty = Hy + USY * dist;
         setBlade(tx, ty, PHI_STAB);
-        drawTipFlare(tx, ty, 0.6 + 0.4 * e);
+        if (t >= T_PIERCE) {
+          guard.style.visibility = 'visible';
+          if (!burstDone) { burstDone = true; sparks = sparks.concat(makeBurst(18)); }
+          drawTipFlare(EcX, EcY, 0.72);
+        } else {
+          drawTipFlare(tx, ty, 0.6 + 0.4 * e);
+        }
       } else {
-        // 划开：刃尖沿切线拖过去，刀身同时放平
+        // 割开：刀身埋着沿切线拖过去，纸缝在身后沿切线张开
         const p = clamp01((t - T3) / T_SLICE);
         const e = p * p;
         const s = sHit + e * (S - sHit);
-        const tx = CX + DX * s, ty = CY + DY * s;
-        const pe = outCubic(p);
-        setBlade(tx, ty, lerp(PHI_STAB, PHI_END, pe));
-        if (glint) glint.setAttribute('transform', 'translate(' + (180 + 1000 * pe).toFixed(0) + ' 0) skewX(-28)');
+        const phi = lerp(PHI_STAB, PHI_CUT, outCubic(p));
+        const ux = Math.cos(phi), uy = Math.sin(phi);
+        const ex = CX + DX * s, ey = CY + DY * s;    // 此刻的刀口（切线上的点）
+        setBlade(ex + ux * DSUB, ey + uy * DSUB, phi);
+        // 纸缝：把两半帘幕的切线边界按楔形张开（guard 同步，刀被纸面挡住）
+        halfA.style.clipPath = boundaryPoly(-1, s);
+        halfB.style.clipPath = boundaryPoly(+1, s);
+        guard.style.clipPath = boundaryPoly(+1, s);
+        if (glint) glint.setAttribute('transform', 'translate(' + (180 + 1000 * outCubic(p)).toFixed(0) + ' 0) skewX(-28)');
         drawCut(sHit, s, Math.min(1, 0.6 + p), 0.6 + 0.7 * p);
-        drawTipFlare(tx, ty, clamp01(p * 1.5));
+        drawTipFlare(ex, ey, 0.5 + 0.4 * p);
         sparkAcc += dt * 160;
-        if (sparkAcc >= 1) { const n = Math.floor(sparkAcc); sparkAcc -= n; emitSliceSparks(tx, ty, Math.min(n, 6)); }
+        if (sparkAcc >= 1) { const n = Math.floor(sparkAcc); sparkAcc -= n; emitSliceSparks(ex, ey, Math.min(n, 6)); }
         drawSparks(dt);
       }
-      // 刺入之后：涟漪 + 迸溅火花
-      const sinceHit = t - T3;
+      // 刺入之后：涟漪 + 迸溅火花（跨过割开阶段继续）
+      const sinceHit = t - T_PIERCE;
       if (sinceHit >= 0) {
-        if (!burstDone) { burstDone = true; sparks = sparks.concat(makeBurst(16)); }
         drawRing(sinceHit);
         drawSparks(dt);
       }
@@ -862,10 +901,11 @@ document.head.appendChild(style);
       return;
     }
 
-    // ============ 划毕：分帘 → 帘开 → 淡出 ============
-    if (!burstDone) { burstDone = true; sparks = sparks.concat(makeBurst(16)); }
+    // ============ 割毕：分帘 → 帘开 → 淡出 ============
+    if (!burstDone) { burstDone = true; sparks = sparks.concat(makeBurst(18)); }
     if (!endBurstDone) { endBurstDone = true; sparks = sparks.concat(makeSparks()); }
     if (katana.style.visibility !== 'hidden') katana.style.visibility = 'hidden';
+    if (guard.style.visibility !== 'hidden') guard.style.visibility = 'hidden';
 
     const since = t - T4;
     let D;
