@@ -741,7 +741,7 @@ body { cursor: none; }
 }
 @media (hover: none), (pointer: coarse) { .mag-pointer, .mag-cross { display: none; } body { cursor: auto; } }
 
-/* ===== SLASH LOADING INTRO (original geometry, JS-driven — no GSAP) ===== */
+/* ===== SLASH LOADING INTRO — 一刀开昼（2026-12 重写：夜帷 → 斜斩 → 分帘见昼） ===== */
 .slash-overlay {
   position: fixed; inset: 0; z-index: 10000;
   pointer-events: none;
@@ -750,26 +750,21 @@ body { cursor: none; }
   animation: slashFallbackHide 0.2s ease-out 3.6s forwards;
 }
 @keyframes slashFallbackHide { to { opacity: 0; visibility: hidden; } }
-.slash-bg {
-  position: absolute; inset: 0;
-  background: #d4a040;
-}
-.slash-katana {
-  position: absolute; left: 0; top: 100%; z-index: 2;
-  width: 30vmin; height: auto;
+.slash-curtain {
+  position: absolute; inset: 0; z-index: 1;
+  background:
+    repeating-linear-gradient(90deg, rgba(255,214,150,0.022) 0 1px, transparent 1px 6px),
+    radial-gradient(125% 95% at 50% 44%, rgba(212,160,64,0.10) 0%, rgba(212,160,64,0) 58%),
+    linear-gradient(180deg, #1a1310 0%, #120d0a 55%, #0c0806 100%);
   will-change: transform;
 }
-.slash-katana path { fill: #e4e6eb; }
-.slash-katana path + path { fill: #9ca3af; }
-.slash-mask {
-  position: absolute; width: 100%; height: 100%; z-index: 1;
-  background: var(--bg);
-}
-.slash-mask-up {
-  clip-path: polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%);
-}
-.slash-mask-down {
-  clip-path: polygon(100% 100%, 100% 0%, 100% 100%, 100% 100%);
+.slash-canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; }
+.slash-katana {
+  position: absolute; left: 0; top: 0; z-index: 3;
+  height: auto; overflow: visible;
+  visibility: hidden;
+  transform-origin: 50% 50%;
+  will-change: transform;
 }
 @media (prefers-reduced-motion: reduce) {
   .slash-overlay { display: none; }

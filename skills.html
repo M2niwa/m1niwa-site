@@ -182,13 +182,15 @@ const style = document.createElement('style');
 style.textContent = '@keyframes fadeUp { from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:translateY(0)} }';
 document.head.appendChild(style);
 
-/* ===== SLASH LOADING INTRO — original timeline, reproduced without GSAP ===== */
+/* ===== SLASH LOADING INTRO — 一刀开昼（2026-12 重写：夜帷 → 斜斩 → 分帘见昼） ===== */
 (function() {
   const overlay = document.getElementById('slashOverlay');
+  if (!overlay) return;
   const katana = document.getElementById('slashKatana');
-  const maskUp = document.getElementById('slashMaskUp');
-  const maskDown = document.getElementById('slashMaskDown');
-  if (!overlay || !katana || !maskUp || !maskDown) return;
+  const canvas = document.getElementById('slashCanvas');
+  const halfA = document.getElementById('slashCurtainA');
+  const halfB = document.getElementById('slashCurtainB');
+  const glint = document.getElementById('slashGlint');
 
   let done = false;
   function hide() {
@@ -196,55 +198,231 @@ document.head.appendChild(style);
     done = true;
     overlay.style.display = 'none';
   }
-  // Safety nets: unsupported / reduced motion → skip instantly; watchdog → never trap the page.
+  // Safety nets: reduced motion → skip instantly; watchdog → never trap the page.
   if (!('requestAnimationFrame' in window) ||
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    hide();
-    return;
-  }
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+      !katana || !canvas || !halfA || !halfB) { hide(); return; }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) { hide(); return; }
   setTimeout(hide, 4200);
 
-  // Original GSAP timeline, reproduced 1:1 (no GSAP dependency):
-  //   rise:  y → -h/2, 0.7s, power3.out
-  //   slash: starts at 0.2s, y → -h/2 - innerHeight, x → innerWidth, 0.6s, power3.in
-  //   fade:  overlay opacity → 0, 0.3s  (total ≈ 1.1s)
-  const T_RISE = 700, T_SLASH_START = 200, T_SLASH = 600, T_TOTAL = 1100;
-  const power3Out = t => 1 - Math.pow(1 - t, 3);
-  const power3In = t => t * t * t;
+  // ---------- geometry (CSS px) ----------
+  const vw = innerWidth, vh = innerHeight;
+  const THETA = -24 * Math.PI / 180;                    // cut line: lower-left → upper-right
+  const DX = Math.cos(THETA), DY = Math.sin(THETA);
+  const NX = -DY, NY = DX;                              // normal, towards the lower-right side
+  const CX = vw / 2, CY = vh / 2;
+  const S = Math.abs(DX) * vw / 2 + Math.abs(DY) * vh / 2 + 6;   // half chord of the cut across the screen
+  const LB = Math.max(340, 0.62 * Math.hypot(vw, vh));  // blade length in px (viewBox is 1040 wide)
+  const KB = LB / 1040;
+  const HB = LB * 120 / 1040;
+  const TIP_LX = 500 * KB, TIP_LY = -16 * KB;           // tip relative to the blade centre
+  const S0 = -(S + LB / 2 + 80), S1 = S + LB / 2 + 80;  // blade centre travel along the cut
+  const PRE = 0.30;                                     // 引光: the first 30 % of the cut path glows before the blade arrives
+  const PRE_END = -S + 2 * S * PRE;
+
+  katana.style.width = LB + 'px';
+  katana.style.height = HB + 'px';
+
+  function P(s) { return [CX + DX * s, CY + DY * s]; }
+
+  (function clipHalves() {
+    const M = 3000;
+    function poly(sign) {
+      // 1.5 px overlap across the cut line so the two halves do not show an anti-aliased seam
+      const o = -sign * 1.5;   // push the seam edge across the cut line → the halves overlap, no hairline gap
+      const A = P(-M), B = P(M);
+      const a = [A[0] + NX * o, A[1] + NY * o];
+      const b = [B[0] + NX * o, B[1] + NY * o];
+      const c = [b[0] + sign * NX * M, b[1] + sign * NY * M];
+      const d = [a[0] + sign * NX * M, a[1] + sign * NY * M];
+      return 'polygon(' + [a, b, c, d].map(p => p[0].toFixed(1) + 'px ' + p[1].toFixed(1) + 'px').join(', ') + ')';
+    }
+    halfA.style.clipPath = poly(-1);   // the half above the cut line
+    halfB.style.clipPath = poly(+1);   // the half below it
+  })();
+
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(vw * DPR);
+  canvas.height = Math.round(vh * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  // ---------- timeline (ms) ----------
+  const T_SWEEP0 = 340, T_SWEEP = 520;       // 0 → 340 引光, then 520 ms 挥刀
+  const T_CUT = T_SWEEP0 + T_SWEEP;          // cut complete → the curtain splits
+  const T_SPLIT = 420;                       // 分帘 (halves part by 22 px)
+  const T_OPEN = 300;                        // 帘开 + 淡出
+  const T_END = T_CUT + T_SPLIT + T_OPEN;    // ≈ 1580 ms
+
+  const clamp01 = v => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const outCubic = t => 1 - Math.pow(1 - t, 3);
+  const inCubic = t => t * t * t;
+  const outQuart = t => 1 - Math.pow(1 - t, 4);
+
+  function drawCut(endS, alpha, wide) {
+    const e = Math.min(S, endS);
+    if (alpha <= 0.004 || e <= -S + 1) return;
+    const a = P(-S), b = P(e);
+    const w = wide || 1;
+    const layers = [
+      [30 * w, 'rgba(255,180,70,' + (0.05 * alpha).toFixed(3) + ')'],
+      [14 * w, 'rgba(255,196,96,' + (0.11 * alpha).toFixed(3) + ')'],
+      [6 * w, 'rgba(255,224,160,' + (0.34 * alpha).toFixed(3) + ')'],
+      [2.2 * w, 'rgba(255,252,240,' + (0.95 * alpha).toFixed(3) + ')']
+    ];
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < layers.length; i++) {
+      ctx.lineWidth = layers[i][0];
+      ctx.strokeStyle = layers[i][1];
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTipFlare(x, y, power) {
+    if (power <= 0.01) return;
+    const R = 34 + 78 * power;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, R);
+    g.addColorStop(0, 'rgba(255,252,238,' + (0.95 * power).toFixed(3) + ')');
+    g.addColorStop(0.3, 'rgba(255,214,130,' + (0.5 * power).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(255,180,70,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, R, 0, 6.2832); ctx.fill();
+  }
+
+  let sparks = [];
+  function makeSparks() {
+    const out = [];
+    for (let i = 0; i < 46; i++) {
+      const p0 = P(-S + 2 * S * Math.random());
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const sp = 60 + 340 * Math.random();
+      const along = (Math.random() - 0.5) * 520;
+      out.push({
+        x: p0[0], y: p0[1],
+        vx: DX * along + NX * side * sp,
+        vy: DY * along + NY * side * sp,
+        age: 0, life: 0.42 + 0.5 * Math.random(),
+        size: 1 + 1.8 * Math.random(),
+        hot: Math.random()
+      });
+    }
+    return out;
+  }
+
+  function drawSparks(dt) {
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const q = sparks[i];
+      q.age += dt;
+      if (q.age >= q.life) { sparks.splice(i, 1); continue; }
+      q.vy += 300 * dt;
+      q.vx *= (1 - 1.2 * dt); q.vy *= (1 - 1.2 * dt);
+      q.x += q.vx * dt; q.y += q.vy * dt;
+      const k = 1 - q.age / q.life;
+      const a = k * k;
+      const tx = q.x - q.vx * 0.016, ty = q.y - q.vy * 0.016;
+      ctx.strokeStyle = 'rgba(255,' + Math.round(200 + 40 * q.hot) + ',130,' + (0.85 * a).toFixed(3) + ')';
+      ctx.lineWidth = q.size;
+      ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(tx, ty); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,250,235,' + (0.9 * a).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(q.x, q.y, q.size * 0.75, 0, 6.2832); ctx.fill();
+    }
+  }
+
+  function drawStar(p) {   // p: 0→1 over ~420 ms after the cut
+    if (p <= 0 || p >= 1) return;
+    const e = P(S);
+    const grow = outCubic(clamp01(p / 0.3));
+    const a = Math.pow(1 - p, 1.6);
+    ctx.save();
+    ctx.translate(e[0], e[1]);
+    ctx.rotate(THETA);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 70);
+    g.addColorStop(0, 'rgba(255,250,230,' + (0.9 * a).toFixed(3) + ')');
+    g.addColorStop(0.35, 'rgba(255,210,120,' + (0.35 * a).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(255,180,70,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, 70, 0, 6.2832); ctx.fill();
+    // 4-point star: long axis along the cut
+    const L1 = 30 + 150 * grow, L2 = 10 + 34 * grow;
+    ctx.strokeStyle = 'rgba(255,252,240,' + (0.9 * a).toFixed(3) + ')';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-L1, 0); ctx.lineTo(L1, 0); ctx.stroke();
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(0, -L2); ctx.lineTo(0, L2); ctx.stroke();
+    ctx.restore();
+  }
+
   const t0 = performance.now();
+  let prev = t0;
 
   function frame(now) {
     if (done) return;
-    const el = now - t0;
-    const vw = innerWidth, vh = innerHeight;
-    const w = 0.30 * Math.min(vw, vh);
-    const h = w * (760 / 68.49);
+    const t = now - t0;
+    const dt = Math.min(0.05, Math.max(0, (now - prev) / 1000));
+    prev = now;
 
-    if (el < T_SLASH_START) {
-      const y = -h / 2 * power3Out(Math.min(el / T_RISE, 1));
-      katana.style.transform = 'translate3d(0px,' + y + 'px,0)';
-    } else if (el < T_SLASH_START + T_SLASH) {
-      // Blade position where the slash tween takes over (exact value at 200ms — no jump)
-      const ySlashStart = -h / 2 * power3Out(T_SLASH_START / T_RISE);
-      const p = power3In((el - T_SLASH_START) / T_SLASH);
-      const y = ySlashStart + ((-h / 2 - vh) - ySlashStart) * p;
-      const x = p * vw;
-      katana.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
-      // clip-path polygons track the blade rect (original logic)
-      const r = katana.getBoundingClientRect();
-      const cx = (r.left + r.width / 2) / vw * 100;
-      const cy = (r.top + r.height / 2) / vh * 100;
-      const my = cy * 1.2;
-      const dx = r.left / vw * 100;
-      maskUp.style.clipPath = 'polygon(0% 0%, 100% 0%, ' + cx + '% ' + cy + '%, 0% ' + my + '%)';
-      maskDown.style.clipPath = 'polygon(100% 100%, 100% 0%, ' + cx + '% ' + cy + '%, ' + dx + '% 100%)';
-    } else if (el < T_TOTAL) {
-      const k = (el - T_SLASH_START - T_SLASH) / 300;
-      overlay.style.opacity = String(1 - k);
-    } else {
-      hide();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, vw, vh);
+    ctx.globalCompositeOperation = 'lighter';
+
+    if (t < T_CUT) {
+      if (t < T_SWEEP0) {                    // 引光：切线前段先亮起一小段
+        const p = clamp01(t / T_SWEEP0);
+        const endS = -S + 2 * S * PRE * outCubic(p);
+        drawCut(endS, 0.55 * Math.min(1, p * 2.2), 0.55 + 0.2 * p);
+        const hp = P(endS);
+        drawTipFlare(hp[0], hp[1], 0.45 * outCubic(p));
+      } else {                               // 挥刀：沿切线加速掠过，刀尖走哪儿线就画到哪儿
+        const p = clamp01((t - T_SWEEP0) / T_SWEEP);
+        const s = S0 + (S1 - S0) * (p * p);
+        const phi = THETA - 12 * Math.PI / 180 * (1 - outCubic(p));
+        const cosf = Math.cos(phi), sinf = Math.sin(phi);
+        const bcx = CX + DX * s, bcy = CY + DY * s;
+        const tipX = bcx + cosf * TIP_LX - sinf * TIP_LY;
+        const tipY = bcy + sinf * TIP_LX + cosf * TIP_LY;
+        if (p > 0.02) katana.style.visibility = 'visible';
+        katana.style.transform = 'translate(' + (bcx - LB / 2).toFixed(1) + 'px,' + (bcy - HB / 2).toFixed(1) + 'px) rotate(' + (phi * 180 / Math.PI).toFixed(2) + 'deg)';
+        if (glint) glint.setAttribute('transform', 'translate(' + (380 + 800 * p).toFixed(0) + ' 0) skewX(-28)');
+        let tipS = clamp01((s + TIP_LX + S) / (2 * S)) * 2 * S - S;
+        if (tipS < PRE_END) tipS = PRE_END;     // the 引光 stays until the blade gets there
+        drawCut(tipS, Math.min(1, 0.55 + p), 0.55 + 0.7 * p);
+        drawTipFlare(tipX, tipY, clamp01(p * 1.6));
+      }
+      requestAnimationFrame(frame);
       return;
     }
+
+    // ---- 斩毕：分帘 → 帘开 → 淡出 ----
+    if (katana.style.visibility !== 'hidden') katana.style.visibility = 'hidden';
+    if (!sparks.length) sparks = makeSparks();
+
+    const since = t - T_CUT;
+    let D;
+    if (since < T_SPLIT) {
+      D = 22 * outQuart(since / T_SPLIT);
+    } else {
+      const q = clamp01((since - T_SPLIT) / T_OPEN);
+      D = 22 + Math.max(vw, vh) * 0.55 * inCubic(q);
+      overlay.style.opacity = String(1 - clamp01((q - 0.25) / 0.75));
+    }
+    halfA.style.transform = 'translate(' + (-NX * D).toFixed(1) + 'px,' + (-NY * D).toFixed(1) + 'px)';
+    halfB.style.transform = 'translate(' + (NX * D).toFixed(1) + 'px,' + (NY * D).toFixed(1) + 'px)';
+
+    const glow = since < T_SPLIT ? 1 - 0.75 * (since / T_SPLIT) : 0.25 * (1 - clamp01((since - T_SPLIT) / 180));
+    if (glow > 0.005) drawCut(S, glow, 1 + 1.2 * (1 - clamp01(since / T_SPLIT)));
+
+    const fl = clamp01(1 - since / 180);
+    if (fl > 0) {
+      ctx.fillStyle = 'rgba(255,238,206,' + (0.26 * fl * fl).toFixed(3) + ')';
+      ctx.fillRect(0, 0, vw, vh);
+    }
+
+    drawSparks(dt);
+    drawStar(clamp01(since / 420));
+
+    if (t >= T_END) { hide(); return; }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
